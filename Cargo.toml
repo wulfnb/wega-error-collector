@@ -13,7 +13,7 @@ serde = {version="1",features=["derive"]}
 serde_json = "1"
 chrono = {version="0.4",features=["serde"]}
 rusqlite = {version="0.44.0",features=["bundled"]}
-wega-diagnostics = { path = "../engines/diagnostics", features = ["signing"] }
+wega-diagnostics = { git = "https://github.com/wulfnb/wega-foundation", tag = "v0.1.0", features = ["signing"] }
 
 [profile.release]
 opt-level = "z"

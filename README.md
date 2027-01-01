@@ -3,21 +3,21 @@
 Small Rust/Actix service following Flow's route/controller/validator layout. SQLite
 replaces Flow's Postgres dependency so this service needs one container and a data
 directory. The runtime image is `scratch`, with a statically linked musl executable
-and no shell. Build from the Wega repository root:
+and no shell. Build from this repository:
 
 ```sh
-docker build -f error-collector/Dockerfile -t wega-error-collector:local .
-cargo test --locked --manifest-path error-collector/Cargo.toml
+docker build -t wega-error-collector:local .
+cargo test --locked
 ```
 
 The container smoke test uses Python's `cryptography` package to independently
 sign real HTTP requests. Run it in a virtualenv where that package is installed:
 
 ```sh
-python error-collector/tests/container_smoke.py --image wega-error-collector:local
+python tests/container_smoke.py --image wega-error-collector:local
 ```
 
-With a native browser build and a working display, the complete browser-to-server
+In a checkout of [wega](https://github.com/wulfnb/wega), with a native browser build and a working display, the complete browser-to-server
 test creates isolated profiles for both engines, queues errors without a URL,
 enrolls their public keys, enables the local endpoint, and verifies delivery:
 

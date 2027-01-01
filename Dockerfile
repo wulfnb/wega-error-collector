@@ -1,16 +1,14 @@
 # syntax=docker/dockerfile:1
-# Build from the Wega repository root so the wire/auth models are shared.
 FROM rust:1.98-alpine AS builder
 RUN apk add --no-cache musl-dev
 WORKDIR /build
-COPY error-collector/Cargo.toml error-collector/Cargo.lock ./error-collector/
-COPY engines/diagnostics ./engines/diagnostics/
-COPY error-collector/src ./error-collector/src/
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src/
 ENV RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=/build=."
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
     target=$(rustc -vV | sed -n 's/^host: //p') \
-    && cargo build --locked --release --manifest-path error-collector/Cargo.toml --target "$target" --target-dir /build/target \
+    && cargo build --locked --release --target "$target" --target-dir /build/target \
     && cp "/build/target/$target/release/wega-error-collector" /wega-error-collector
 FROM scratch
 LABEL org.opencontainers.image.title="Wega error collector" \
