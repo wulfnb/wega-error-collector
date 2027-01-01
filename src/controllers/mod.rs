@@ -45,7 +45,9 @@ pub async fn collect(
         Ok(report) => report,
         Err(_) => return HttpResponse::BadRequest().finish(),
     };
-    if !validators::report(&report) {
+    // Unknown fields are kept but not checked above; the export must be able to read them.
+    let readable = serde_json::from_slice::<serde_json::Value>(&body).is_ok();
+    if !readable || !validators::report(&report) {
         return HttpResponse::BadRequest().finish();
     }
     match store.accept(&headers.client, &headers.nonce, now, &report, &body) {

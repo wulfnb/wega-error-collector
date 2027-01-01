@@ -299,3 +299,136 @@ async fn durable_storage_keeps_enrollment_nonce_and_idempotency_across_restart()
     }
     std::fs::remove_file(path).unwrap();
 }
+
+const CLIENT: &str = "11111111111111111111111111111111";
+const SEED: [u8; 32] = [7; 32];
+fn enrolled(path: &std::path::Path) -> web::Data<State> {
+    let store = store::Store::open(path, 30).unwrap();
+    store
+        .enroll(CLIENT, &error_auth::public_key(&SEED))
+        .unwrap();
+    web::Data::new(State {
+        store: Mutex::new(store),
+    })
+}
+/// The answer to one request.
+async fn post(state: &web::Data<State>, request: test::TestRequest) -> StatusCode {
+    let app = test::init_service(
+        App::new()
+            .app_data(state.clone())
+            .app_data(web::PayloadConfig::new(MAX_BODY))
+            .configure(routes::configure),
+    )
+    .await;
+    test::call_service(&app, request.to_request())
+        .await
+        .status()
+}
+fn stored(state: &web::Data<State>) -> usize {
+    state.store.lock().unwrap().export(100).unwrap().len()
+}
+
+#[actix_web::test]
+async fn a_body_is_parsed_only_after_its_signature_is_verified() {
+    let state = enrolled(std::path::Path::new(":memory:"));
+    let now = chrono::Utc::now().timestamp();
+    let nonce = "33333333333333333333333333333333";
+    // The parser answers 400 to this body, so any other answer was given before parsing.
+    let broken = b"{\"schema_version\":";
+    let unsigned = test::TestRequest::post()
+        .uri("/v1/errors")
+        .set_payload(&broken[..]);
+    assert_eq!(post(&state, unsigned).await, StatusCode::UNAUTHORIZED);
+    let wrong_key = signed(&[8; 32], CLIENT, nonce, now, broken);
+    assert_eq!(post(&state, wrong_key).await, StatusCode::FORBIDDEN);
+    let other_body = signed(&SEED, CLIENT, nonce, now, b"{}").set_payload(&broken[..]);
+    assert_eq!(post(&state, other_body).await, StatusCode::FORBIDDEN);
+    let valid = signed(&SEED, CLIENT, nonce, now, broken);
+    assert_eq!(post(&state, valid).await, StatusCode::BAD_REQUEST);
+    assert_eq!(stored(&state), 0);
+}
+
+#[actix_web::test]
+async fn deeply_nested_json_is_refused_without_exhausting_the_stack() {
+    let state = enrolled(std::path::Path::new(":memory:"));
+    let now = chrono::Utc::now().timestamp();
+    let depth = MAX_BODY / 4;
+    let nested = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    let report = String::from_utf8(payload("22222222222222222222222222222222")).unwrap();
+    let bodies = [
+        nested.clone(),
+        "[".repeat(MAX_BODY),
+        report.replacen("\"Wega\"", &nested, 1),
+        report.replacen('{', &format!("{{\"extra\":{nested},"), 1),
+    ];
+    for (index, body) in bodies.iter().enumerate() {
+        let nonce = format!("{index:032x}");
+        let request = signed(&SEED, CLIENT, &nonce, now, body.as_bytes());
+        assert_eq!(
+            post(&state, request).await,
+            StatusCode::BAD_REQUEST,
+            "body {index}"
+        );
+    }
+    assert_eq!(stored(&state), 0);
+}
+
+#[actix_web::test]
+async fn a_locked_database_answers_unavailable_and_the_retry_is_stored() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("errors.sqlite");
+    let state = enrolled(&path);
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let nonce = "33333333333333333333333333333333";
+    let body = payload("22222222222222222222222222222222");
+    let request = || signed(&SEED, CLIENT, nonce, now, &body);
+    assert_eq!(
+        post(&state, request()).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(stored(&state), 0);
+    other.execute_batch("ROLLBACK").unwrap();
+    // The failed attempt did not use up the nonce.
+    assert_eq!(post(&state, request()).await, StatusCode::ACCEPTED);
+}
+
+#[::core::prelude::v1::test]
+fn reports_are_kept_for_exactly_the_configured_days() {
+    for (configured, days) in [(30, 30), (0, 1), (-5, 1), (9999, 365)] {
+        let mut store = store::Store::open(std::path::Path::new(":memory:"), configured).unwrap();
+        let (start, limit) = (1_000_000_000, days * 86400);
+        let mut accept = |id: &str, now: i64| {
+            let body = payload(id);
+            let report = serde_json::from_slice(&body).unwrap();
+            store.accept(CLIENT, id, now, &report, &body).unwrap();
+            store.export(100).unwrap().len()
+        };
+        assert_eq!(accept("22222222222222222222222222222222", start), 1);
+        assert_eq!(
+            accept("33333333333333333333333333333333", start + limit),
+            2,
+            "{configured}"
+        );
+        assert_eq!(
+            accept("44444444444444444444444444444444", start + limit + 1),
+            2,
+            "{configured}"
+        );
+    }
+}
+
+#[::core::prelude::v1::test]
+fn a_nonce_is_remembered_for_as_long_as_its_signature_can_be_valid() {
+    use crate::store::Acceptance;
+    let mut store = store::Store::open(std::path::Path::new(":memory:"), 30).unwrap();
+    let body = payload("22222222222222222222222222222222");
+    let report = serde_json::from_slice(&body).unwrap();
+    let start = 1_000_000_000;
+    let mut accept = |now| store.accept(CLIENT, "nonce", now, &report, &body).unwrap();
+    assert_eq!(accept(start), Acceptance::New);
+    // A timestamp may be 300 s ahead and stays valid for 300 s after it.
+    assert_eq!(accept(start + 600), Acceptance::Replay);
+    assert_eq!(accept(start + 601), Acceptance::Duplicate);
+}
